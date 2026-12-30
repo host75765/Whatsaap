@@ -17,7 +17,19 @@ banata hai aur dependencies auto-install karta hai. Config ke liye sirf **`.env`
 
 ---
 
-## ⚡ Quick Start (local)
+## ⚡ Quick Start — 2 tarike
+
+### 🌐 Tarika 1: Website se ON karo (Render/Railway pe BEST — bina .env ke)
+
+1. Deploy karo (neeche Render/Railway section) — **env me kuch bhi bharne ki zaroorat nahi**
+2. Jo URL khulta hai (jaise `https://your-app.onrender.com`) wo **khud setup page hai**
+3. Page par **BOT_TOKEN** paste karo (Telegram → @BotFather → /newbot) → **🚀 Bot ON karo**
+4. Done! Token `data/runtime.env` me save ho jata hai — **agli baar auto ON**
+5. Telegram me bot ko `/start` bhejo (owner claim) → `/addbot 91XXXXXXXXXX` se WhatsApp pair
+
+Optional: env me `SETUP_PIN=1234` dalo to setup page PIN ke bina koi nahi khol sakta.
+
+### 📄 Tarika 2: `.env` file se (local)
 
 ```bash
 # 1) .env banao
@@ -33,6 +45,8 @@ Uske baad seedha `node bot.js`.
 
 > **Note:** Agar `package.json` delete kar diya to bhi bot chalega — bot khud banata hai.
 > Par **Render/Railway pe `package.json` zaroori hai** (platform build step use dhundta hai).
+>
+> Token priority: platform env var > `data/runtime.env` (website se) > `.env`
 
 ---
 
@@ -92,7 +106,10 @@ delete** ho jate hain:
 1. Repo upload / push karo.
 2. **Build Command:** `npm install`  (ya kuch bhi — `node bot.js` khud install kar leta hai)
 3. **Start Command:** `node bot.js`
-4. Environment me `BOT_TOKEN` dalo.
+4. Environment me kuch **bhi zaroori nahi** — deploy hone ke baad jo URL khulta hai
+   (jaise `https://your-app.onrender.com`) usko kholo, **BOT_TOKEN paste karke
+   "🚀 Bot ON karo"** daba do. Token `data/runtime.env` me save → restart par auto ON.
+   (Chaho to env me `BOT_TOKEN` bhi de sakte ho, ya extra security ke liye `SETUP_PIN`.)
 5. `PORT` platform khud inject karta hai; bot `0.0.0.0:PORT` par `/health` serve karta hai.
 6. Sleep na ho, isliye `/health` ko **UptimeRobot** se 5 min monitor karo (free).
 

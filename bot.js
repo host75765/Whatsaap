@@ -27,7 +27,7 @@ const REQUIRED_PACKAGES = {
 };
 
 // ── .env loader (dotenv package ki zaroorat nahi) ─────────────────────
-function loadEnvFile(file = '.env') {
+function loadEnvFile(file = '.env', override = false) {
     try {
         if (!fs.existsSync(file)) return;
         const text = fs.readFileSync(file, 'utf8');
@@ -43,11 +43,71 @@ function loadEnvFile(file = '.env') {
                 ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")))) {
                 val = val.slice(1, -1);
             }
-            if (!(key in process.env)) process.env[key] = val;
+            if (override || !(key in process.env)) process.env[key] = val;
         }
     } catch (e) {
-        console.error('[ENV] .env load failed:', e.message);
+        console.error('[ENV] ' + file + ' load failed:', e.message);
     }
+}
+
+// ── Runtime env — WEBSITE SETUP se saved token (data/runtime.env) ──────
+// Render/Railway pe .env file banane ki zaroorat nahi: website kholo,
+// BOT_TOKEN paste karo, "Bot ON karo" dabao — yahan save + turant start.
+const RUNTIME_ENV_FILE = './data/runtime.env';
+
+function parseEnvText(text) {
+    const out = {};
+    for (const raw of String(text || '').split(/\r?\n/)) {
+        const line = String(raw).trim();
+        if (!line || line.startsWith('#')) continue;
+        const eq = line.indexOf('=');
+        if (eq === -1) continue;
+        const key = line.slice(0, eq).trim();
+        if (!key) continue;
+        let val = line.slice(eq + 1).trim();
+        if (val.length >= 2 &&
+            ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")))) {
+            val = val.slice(1, -1);
+        }
+        out[key] = val;
+    }
+    return out;
+}
+
+function readRuntimeEnvValue(key) {
+    try {
+        if (!fs.existsSync(RUNTIME_ENV_FILE)) return '';
+        return String(parseEnvText(fs.readFileSync(RUNTIME_ENV_FILE, 'utf8'))[key] || '');
+    } catch (e) { return ''; }
+}
+
+function writeRuntimeEnv(values) {
+    try {
+        fs.mkdirSync('./data', { recursive: true });
+        const existing = {};
+        try {
+            if (fs.existsSync(RUNTIME_ENV_FILE)) {
+                Object.assign(existing, parseEnvText(fs.readFileSync(RUNTIME_ENV_FILE, 'utf8')));
+            }
+        } catch (e) {}
+        for (const [k, v] of Object.entries(values || {})) {
+            if (v === '' || v == null) delete existing[k];
+            else existing[k] = String(v);
+        }
+        const out = Object.entries(existing).map(([k, v]) => k + '=' + v).join('\n') + '\n';
+        fs.writeFileSync(RUNTIME_ENV_FILE, out);
+        return true;
+    } catch (e) {
+        console.error('[SETUP] runtime.env write failed:', e.message);
+        return false;
+    }
+}
+
+function currentBotToken() {
+    return String((telegramControl && telegramControl.token)
+        || process.env.BOT_TOKEN
+        || process.env.TELEGRAM_BOT_TOKEN
+        || readRuntimeEnvValue('BOT_TOKEN') || '').trim();
 }
 
 // ── package.json auto-create (Render/Railway ko build ke liye chahiye) ──
@@ -8905,6 +8965,17 @@ class BotManager {
         return [...groups.keys()];
     }
 
+    async ensureStarted() {
+        if (this.__booted) return;
+        this.__booted = true;
+        try {
+            await this.init();
+        } catch (e) {
+            this.__booted = false;
+            throw e;
+        }
+    }
+
     async init() {
         const defaultOwner = this.normalizeTenantId(this.telegramControl?.access?.ownerId || DEFAULT_TENANT_ID);
         const migratedTenants = this.migrateLegacyBotIndex(defaultOwner);
@@ -10615,12 +10686,133 @@ function startKeepAliveServer(managerRef) {
     keepAliveStartedAt = Date.now();
     const port = Math.max(1, Number(process.env.PORT) || 3000);
     const started = new Date().toISOString();
+
+    // ── 🌐 WEBSITE SETUP PAGE — bina .env ke token daal ke bot ON karo ──
+    const TOKEN_RE = /^\d{6,14}:[A-Za-z0-9_-]{20,}$/;
+    const maskToken = t => { const x = String(t || ''); return x.length > 14 ? (x.slice(0, 6) + '…' + x.slice(-4)) : x; };
+
+    function renderSetupPage(status, statusOk) {
+        const configured = Boolean(currentBotToken());
+        let botName = '';
+        try { botName = (telegramControl && telegramControl.botInfo && (telegramControl.botInfo.username || telegramControl.botInfo.first_name)) || ''; } catch (e) {}
+        const pinNeeded = Boolean(String(process.env.SETUP_PIN || '').trim());
+        const statusHtml = status
+            ? '<div class="pill ' + (statusOk ? 'ok' : 'bad') + '">' + String(status) + '</div>'
+            : '';
+        const cfgNote = configured
+            ? '<p class="note">✅ Token already set' + (botName ? ' — <b>@' + botName + '</b> (' + maskToken(currentBotToken()) + ')' : '') + '. Badalne ke liye <b>Current token</b> bhi sahi bharo' + (pinNeeded ? ' (ya SETUP_PIN)' : '') + '.</p>'
+            : '<p class="note">⚡ Pehli baar setup — neeche token paste karke bot ON karo.</p>';
+        return '<!doctype html><html lang="hi"><head><meta charset="utf-8">'
+            + '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            + '<title>DINO X PRIME V27 — Setup</title><style>'
+            + 'body{background:#0b0f17;color:#e6e9f0;font-family:system-ui,Segoe UI,Roboto,sans-serif;margin:0;padding:24px}'
+            + '.card{max-width:540px;margin:36px auto;background:#121826;border:1px solid #1f2a3d;border-radius:16px;padding:28px}'
+            + 'h1{font-size:20px;margin:0 0 4px}p.sub{color:#8b98ad;margin:0 0 16px;font-size:13px}'
+            + 'label{display:block;font-size:12px;color:#8b98ad;margin:14px 0 6px;text-transform:uppercase;letter-spacing:.5px}'
+            + 'input{width:100%;box-sizing:border-box;background:#0b0f17;border:1px solid #263349;border-radius:10px;color:#e6e9f0;padding:12px;font-size:14px}'
+            + 'button{width:100%;margin-top:20px;background:#22c55e;border:0;border-radius:10px;color:#04140a;font-weight:700;padding:13px;font-size:15px;cursor:pointer}'
+            + '.pill{display:inline-block;padding:6px 12px;border-radius:999px;font-size:13px;font-weight:700;margin:6px 0}'
+            + '.ok{background:#052e16;color:#4ade80}.bad{background:#3f1d1d;color:#f87171}'
+            + '.note{font-size:12px;color:#8b98ad;margin-top:14px;line-height:1.7}a{color:#60a5fa}'
+            + '</style></head><body><div class="card">'
+            + '<h1>🐉 DINO X PRIME V27</h1>'
+            + '<p class="sub">Telegram bot token daalo aur bot ON karo — .env ki zaroorat nahi</p>'
+            + statusHtml + cfgNote
+            + '<form method="POST" action="/setup">'
+            + (configured ? '<label>Current token (badalne ke liye)</label><input name="oldToken" type="password" placeholder="purana token — ya SETUP_PIN use karo">' : '')
+            + (pinNeeded ? '<label>Setup PIN *</label><input name="pin" type="password" placeholder="SETUP_PIN jo env me set hai" required>' : '')
+            + '<label>Bot token * (Telegram @BotFather se)</label>'
+            + '<input name="token" type="password" placeholder="1234567890:AAxxxxx..." required>'
+            + '<label>Telegram admin ID (optional — owner claim)</label>'
+            + '<input name="adminId" type="text" placeholder="5206554804">'
+            + '<button type="submit">' + (configured ? '🔄 Token Update + ON karo' : '🚀 Bot ON karo') + '</button>'
+            + '</form>'
+            + '<p class="note">'
+            + '• Token: Telegram me <b>@BotFather</b> → /newbot → token copy<br>'
+            + '• ON hone ke baad bot ko <b>/start</b> bhejo (owner claim)<br>'
+            + '• WhatsApp pair: panel me <b>/addbot 91XXXXXXXXXX</b><br>'
+            + '• Security: env me <b>SETUP_PIN</b> set karo to page lock ho jayega<br>'
+            + '• Monitoring: <a href="/health">/health</a> (UptimeRobot 200 = alive)'
+            + '</p></div></body></html>';
+    }
+
+    async function handleSetupRequest(req, res, bodyText) {
+        const params = new URLSearchParams(String(bodyText || ''));
+        const token = String(params.get('token') || '').trim();
+        const adminId = String(params.get('adminId') || '').trim();
+        const oldToken = String(params.get('oldToken') || '').trim();
+        const pin = String(params.get('pin') || '').trim();
+        const SETUP_PIN = String(process.env.SETUP_PIN || '').trim();
+        const fail = msg => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(renderSetupPage('❌ ' + msg, false)); };
+
+        if (SETUP_PIN) {
+            if (pin !== SETUP_PIN) return fail('Galat SETUP PIN');
+        } else if (currentBotToken() && oldToken !== currentBotToken()) {
+            return fail('Token already set hai — replace karne ke liye Current token sahi bharo (ya SETUP_PIN env set karke wo PIN use karo)');
+        }
+        if (!TOKEN_RE.test(token)) return fail('Token format galat — @BotFather wala PURA token paste karo (digits:ABC...)');
+        if (adminId && !/^\d{5,20}$/.test(adminId)) return fail('Admin ID sirf digits me hoti hai (Telegram @userinfobot se pata karo)');
+
+        let me = null;
+        try {
+            const r = await fetch('https://api.telegram.org/bot' + token + '/getMe', { signal: AbortSignal.timeout(15000) });
+            const j = await r.json();
+            if (!j || !j.ok) return fail('Telegram ne token reject kiya — ' + ((j && j.description) || 'unauthorized') + '. BotFather se sahi token lo.');
+            me = j.result;
+        } catch (e) {
+            return fail('Telegram API nahi mila — ' + (e && e.message));
+        }
+
+        const values = { BOT_TOKEN: token };
+        if (adminId) values.TELEGRAM_ADMIN_ID = adminId;
+        if (!writeRuntimeEnv(values)) return fail('Token save nahi hua — data/ folder writable nahi hai');
+        process.env.BOT_TOKEN = token;
+        if (adminId) process.env.TELEGRAM_ADMIN_ID = adminId;
+
+        let warn = '';
+        try {
+            if (telegramControl) {
+                telegramControl.token = token;
+                if (adminId && !telegramControl.access.ownerId) {
+                    telegramControl.access.ownerId = adminId;
+                    telegramControl.access.users = telegramControl.access.users.filter(id => id !== adminId);
+                    telegramControl.saveAccess();
+                }
+                if (!telegramControl.running) {
+                    const okStart = await telegramControl.start();
+                    if (!okStart) warn = ' (Telegram start issue — logs dekho)';
+                }
+            }
+            if (managerRef && typeof managerRef.ensureStarted === 'function') await managerRef.ensureStarted();
+        } catch (e) {
+            warn = ' (start warning: ' + (e && e.message) + ')';
+        }
+        console.log('[SETUP] 🌐 Website se bot token set hua — @' + (me.username || me.first_name) + warn);
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(renderSetupPage('✅ Bot ON — @' + (me.username || me.first_name) + warn, true));
+    }
+
     keepAliveServer = http.createServer((req, res) => {
         try {
             const route = String(req.url || '/').split('?')[0];
             res.setHeader('Access-Control-Allow-Origin', '*');
             res.setHeader('Cache-Control', 'no-store');
-            if (route === '/health' || route === '/' || route === '/ping') {
+            if (route === '/setup' && req.method === 'POST') {
+                let body = '';
+                req.on('data', c => { body += String(c); if (body.length > 20000) req.destroy(); });
+                req.on('end', () => {
+                    handleSetupRequest(req, res, body).catch(e => {
+                        try { res.writeHead(500, { 'Content-Type': 'text/html; charset=utf-8' }); res.end('<h2>Setup error</h2><pre>' + String((e && e.message) || e) + '</pre>'); } catch (e2) {}
+                    });
+                });
+                return;
+            }
+            if (route === '/' || route === '/setup') {
+                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.end(renderSetupPage('', false));
+                return;
+            }
+            if (route === '/health' || route === '/ping') {
                 const mem = process.memoryUsage();
                 const payload = {
                     ok: true,
@@ -10706,9 +10898,10 @@ let manager = null;
 let telegramControl = null;
 
 async function main() {
-    // 1) package.json (Render/Railway build ke liye) + .env + dependencies
+    // 1) package.json (Render/Railway build ke liye) + env files + dependencies
     ensurePackageJson();
-    loadEnvFile();
+    loadEnvFile();                          // .env (platform env ko override NAHI karta)
+    loadEnvFile(RUNTIME_ENV_FILE, true);    // website setup se saved token (.env ko override karta hai)
     await ensureDependencies();
     await loadDeps();
     installEmbeddedCookies();
@@ -10726,8 +10919,18 @@ async function main() {
     startSelfPingLoop();
     startAutoGcLoop();
 
+    // 2) Token nahi mila? — website setup page par le jaao (server chalta rahega)
+    if (!currentBotToken()) {
+        const p = Math.max(1, Number(process.env.PORT) || 3000);
+        const base = String(process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_URL || ('http://localhost:' + p));
+        console.log('🌐 KOI BOT TOKEN NAHI MILA — bot website se ON karo:');
+        console.log('   👉 ' + base + '  (page kholo → BOT_TOKEN paste → "Bot ON karo")');
+        console.log('   💡 Token data/runtime.env me save hoga — agli baar auto ON.');
+        return;
+    }
+
     await telegramControl.start();
-    await manager.init();
+    await manager.ensureStarted();
 }
 
 main().catch(error => {

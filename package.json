@@ -2,15 +2,14 @@
   "name": "dino-x-prime",
   "version": "27.0.0",
   "private": true,
-  "description": "DINO X PRIME V27 — WhatsApp multi-bot (Baileys) with fleet rapid-fire NC, 6 rapid styles, Telegram control",
-  "type": "module",
-  "main": "devmaxsize.js",
+  "description": "DINO X PRIME V27 — WhatsApp multi-bot (Baileys) + Telegram control + Antilink",
+  "main": "bot.js",
   "engines": {
     "node": ">=18.17.0"
   },
   "scripts": {
-    "start": "node devmaxsize.js",
-    "start:gc": "node --expose-gc devmaxsize.js"
+    "start": "node bot.js",
+    "start:gc": "node --expose-gc bot.js"
   },
   "dependencies": {
     "@hapi/boom": "^10.0.1",

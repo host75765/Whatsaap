@@ -1,14 +1,126 @@
 // ==================== 🐉 DINO X BOT — FINAL ULTIMATE VERSION ====================
 
-import makeWASocket, { useMultiFileAuthState, DisconnectReason, delay, fetchLatestBaileysVersion, downloadContentFromMessage } from '@whiskeysockets/baileys';
-import { Boom } from '@hapi/boom';
-import pino from 'pino';
-import fs from 'fs';
-import PQueue from 'p-queue';
-import { exec, execFile } from 'child_process';
-import https from 'https';
-import NodeCache from 'node-cache';
-import yts from 'yt-search';
+// ── SINGLE-FILE BUILD: `node bot.js` chalega, package.json ki zaroorat NAHI ──
+// Config .env se aati hai (BOT_TOKEN=...). Dependencies auto-install ho ti hain.
+if (typeof require !== 'function') {
+    console.error('[BOOT] bot.js ko CommonJS mode me chalana hai. Example: node bot.js');
+    console.error('[BOOT] Agar package.json me "type":"module" hai to hata do.');
+    process.exit(1);
+}
+
+// Built-in modules (CJS require — package.json ke bina bhi kaam karta hai)
+const fs = require('fs');
+const http = require('http');
+const { exec, execFile } = require('child_process');
+
+// NPM dependencies — dynamic import se (ESM-only packages bhi chalenge)
+let makeWASocket, useMultiFileAuthState, DisconnectReason, delay, fetchLatestBaileysVersion, downloadContentFromMessage;
+let Boom, pino, PQueue, NodeCache, yts;
+
+const REQUIRED_PACKAGES = {
+    '@whiskeysockets/baileys': '6.7.24',
+    '@hapi/boom': '10.0.1',
+    'pino': '9.5.0',
+    'p-queue': '9.3.3',
+    'node-cache': '5.1.2',
+    'yt-search': '2.13.1'
+};
+
+// ── .env loader (dotenv package ki zaroorat nahi) ─────────────────────
+function loadEnvFile(file = '.env') {
+    try {
+        if (!fs.existsSync(file)) return;
+        const text = fs.readFileSync(file, 'utf8');
+        for (const raw of text.split(/\r?\n/)) {
+            const line = String(raw).trim();
+            if (!line || line.startsWith('#')) continue;
+            const eq = line.indexOf('=');
+            if (eq === -1) continue;
+            const key = line.slice(0, eq).trim();
+            if (!key) continue;
+            let val = line.slice(eq + 1).trim();
+            if (val.length >= 2 &&
+                ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")))) {
+                val = val.slice(1, -1);
+            }
+            if (!(key in process.env)) process.env[key] = val;
+        }
+    } catch (e) {
+        console.error('[ENV] .env load failed:', e.message);
+    }
+}
+
+// ── package.json auto-create (Render/Railway ko build ke liye chahiye) ──
+function ensurePackageJson() {
+    try {
+        if (fs.existsSync('./package.json')) return;
+        const pkg = {
+            name: 'dino-x-prime',
+            version: '27.0.0',
+            private: true,
+            description: 'DINO X PRIME V27 - WhatsApp multi-bot (Baileys) + Telegram control + Antilink',
+            main: 'bot.js',
+            engines: { node: '>=18.17.0' },
+            scripts: { start: 'node bot.js', 'start:gc': 'node --expose-gc bot.js' },
+            dependencies: Object.fromEntries(
+                Object.entries(REQUIRED_PACKAGES).map(([k, v]) => [k, ('^' + v)])
+            )
+        };
+        fs.writeFileSync('./package.json', JSON.stringify(pkg, null, 2));
+        console.log('[BOOT] package.json auto-created (Render/Railway build ke liye).');
+    } catch (e) {
+        console.error('[BOOT] package.json create failed:', e.message);
+    }
+}
+
+// ── dependencies auto-install ─────────────────────────────────────────
+async function ensureDependencies() {
+    try {
+        const probe = await import('@whiskeysockets/baileys');
+        if (probe && probe.default) return;
+    } catch (e) { /* not installed yet */ }
+
+    console.log('[BOOT] Dependencies missing - npm install chal raha hai (pehli baar me thoda time lagega)...');
+    const pkgList = Object.entries(REQUIRED_PACKAGES)
+        .map(([k, v]) => `${k}@${v}`).join(' ');
+    try {
+        exec('npm install --no-audit --no-fund ' + pkgList, { cwd: process.cwd(), env: process.env },
+            (err, stdout, stderr) => {
+                if (err) console.error('[BOOT] npm install error:', err.message, stderr || '');
+            });
+        // npm install async hai - complete hone ka wait karo
+        const deadline = Date.now() + 10 * 60 * 1000;
+        while (Date.now() < deadline) {
+            await new Promise(r => setTimeout(r, 2000));
+            try {
+                const probe = await import('@whiskeysockets/baileys');
+                if (probe && probe.default) { console.log('[BOOT] Dependencies ready.'); return; }
+            } catch (e) { /* still installing */ }
+        }
+        throw new Error('npm install timeout');
+    } catch (e) {
+        console.error('[BOOT] Dependency install failed:', e.message);
+        console.error('[BOOT] Manual fix: npm install ' + pkgList);
+        throw e;
+    }
+}
+
+// ── dynamic dependency bindings ───────────────────────────────────────
+async function loadDeps() {
+    const baileys = await import('@whiskeysockets/baileys');
+    makeWASocket = baileys.default;
+    useMultiFileAuthState = baileys.useMultiFileAuthState;
+    DisconnectReason = baileys.DisconnectReason;
+    delay = baileys.delay;
+    fetchLatestBaileysVersion = baileys.fetchLatestBaileysVersion;
+    downloadContentFromMessage = baileys.downloadContentFromMessage;
+
+    Boom = (await import('@hapi/boom')).Boom;
+    pino = (await import('pino')).default;
+    PQueue = (await import('p-queue')).default;
+    NodeCache = (await import('node-cache')).default;
+    yts = (await import('yt-search')).default;
+}
 
 
 // ── AUTO-INSTALL EMBEDDED COOKIES (owner-requested) ────────────────
@@ -28,7 +140,112 @@ function installEmbeddedCookies() {
         console.error('[COOKIE INSTALL]', error.message);
     }
 }
-installEmbeddedCookies();
+
+// ==================== 🛡️ ANTILINK ENGINE ====================
+// .antilink on|off|status|reset|warn
+// Group me aane wale OTHER group ke invite links / shares / stories delete.
+// Multi-threaded delete, 1st=delete, 2nd=delete+warning, 3rd=delete+kick.
+const ANTILINK_FILE = './data/antilink.json';
+const ANTILINK_DEFAULT_WARNING = 'Slow Down Kid Otherwise I will Kick Your Ass Out From This Group 😝☝🏻';
+const ANTILINK_STRIKE_LIMIT = 3;
+
+function readAntiLinkStore() {
+    return safeReadJSON(ANTILINK_FILE, { groups: {} });
+}
+function saveAntiLinkStore(store) {
+    safeWriteJSON(ANTILINK_FILE, store);
+}
+function getAntiLinkGroup(groupJid) {
+    const store = readAntiLinkStore();
+    return store && store.groups ? (store.groups[groupJid] || null) : null;
+}
+function setAntiLinkGroup(groupJid, record) {
+    const store = readAntiLinkStore();
+    if (!store.groups) store.groups = {};
+    if (record === null) delete store.groups[groupJid];
+    else store.groups[groupJid] = record;
+    saveAntiLinkStore(store);
+}
+function bumpAntiLinkStrike(groupJid, senderJid) {
+    const store = readAntiLinkStore();
+    if (!store.groups) store.groups = {};
+    const rec = store.groups[groupJid] || {
+        enabled: true, mode: 'invite', strikes: {}, warning: ANTILINK_DEFAULT_WARNING
+    };
+    if (!rec.strikes) rec.strikes = {};
+    rec.strikes[senderJid] = (Number(rec.strikes[senderJid]) || 0) + 1;
+    store.groups[groupJid] = rec;
+    saveAntiLinkStore(store);
+    return rec.strikes[senderJid];
+}
+function resetAntiLinkStrikes(groupJid, senderJid) {
+    const store = readAntiLinkStore();
+    const rec = store && store.groups ? store.groups[groupJid] : null;
+    if (!rec || !rec.strikes) return 0;
+    if (senderJid) {
+        const n = Number(rec.strikes[senderJid]) || 0;
+        delete rec.strikes[senderJid];
+        saveAntiLinkStore(store);
+        return n;
+    }
+    const total = Object.keys(rec.strikes).length;
+    rec.strikes = {};
+    saveAntiLinkStore(store);
+    return total;
+}
+function extractWhatsAppLinks(text) {
+    if (!text) return [];
+    const cleaned = String(text).replace(/[.,;:!?)\]]+$/g, ' ');
+    const matches = cleaned.match(/(https?:\/\/)?((chat|invite)\.)?whatsapp\.com\/[^\s<>"']+/gi) || [];
+    return matches;
+}
+function isInviteLink(link) {
+    const l = String(link || '').trim();
+    return /chat\.whatsapp\.com\//i.test(l)
+        || /whatsapp\.com\/invite\//i.test(l)
+        || /^https?:\/\/(chat\.)?whatsapp\.com\/[a-z0-9]{6,}/i.test(l);
+}
+function extractAnyLinks(text) {
+    if (!text) return [];
+    const cleaned = String(text).replace(/[.,;:!?)\]]+$/g, ' ');
+    return cleaned.match(/https?:\/\/[^\s<>"']+/gi) || [];
+}
+function messageHasAntiLinkContent(messageContent, mode) {
+    if (!messageContent) return null;
+    const text = messageContent.conversation
+        || messageContent.extendedTextMessage?.text
+        || messageContent.imageMessage?.caption
+        || messageContent.videoMessage?.caption
+        || messageContent.documentMessage?.caption
+        || '';
+    const links = extractWhatsAppLinks(text);
+    if (links.length) {
+        if (mode === 'all') return links;
+        const invites = links.filter(isInviteLink);
+        if (invites.length) return invites;
+    }
+    // `all` mode: koi bhi http(s) link / share bhi delete ho
+    if (mode === 'all') {
+        const any = extractAnyLinks(text);
+        if (any.length) return any;
+    }
+    // Direct group-invite card
+    if (messageContent.groupInviteMessage) {
+        return [messageContent.groupInviteMessage.inviteLink || 'group-invite'];
+    }
+    const ctxInvite = messageContent.extendedTextMessage?.contextInfo?.groupInviteMessage
+        || messageContent.imageMessage?.contextInfo?.groupInviteMessage
+        || messageContent.videoMessage?.contextInfo?.groupInviteMessage;
+    if (ctxInvite) return [ctxInvite.inviteLink || 'group-invite'];
+    // Shared link preview / ad reply
+    if (mode === 'all') {
+        const preview = messageContent.extendedTextMessage?.previewLink
+            || messageContent.extendedTextMessage?.contextInfo?.externalAdReply?.sourceUrl
+            || messageContent.contextInfo?.externalAdReply?.sourceUrl;
+        if (preview && /^https?:\/\//i.test(preview)) return [preview];
+    }
+    return null;
+}
 
 // ==================== GLOBAL ENGINE STATE ====================
 
@@ -3260,6 +3477,12 @@ class BotSession {
                 : (msg.key.remoteJidAlt || msg.key.remoteJid);
             const incomingIdentities = collectMessageIdentities(msg, !isPrivateChat, msg.key.remoteJid);
 
+            // 🛡️ ANTILINK — HAR group message par chalta hai (auth gate se pehle),
+            // taaki link-spammer bot-admin na bhi ho tab bhi catch ho jaye.
+            if (!isPrivateChat && !msg.key.fromMe && this.isMainBot()) {
+                this.handleAntiLink(msg, msg.key.remoteJid, sender).catch(() => {});
+            }
+
             // 🔧 FIX 2: `.admin` DM bootstrap pehle sirf ALT mode me allow tha — SELF
             // admin mode me chupchaap drop ho jata tha (isliye "kaam nahi kar raha").
             // Ab dono modes me pass hoga; andar proper reply/claim handle hota hai.
@@ -3332,6 +3555,121 @@ class BotSession {
     // Returns true if execution should continue, false if sub-bot (skip)
     isMainBot() {
         return this.internalId === this.manager.getMainBotId(this.tenantId);
+    }
+
+    // ==================== 🛡️ ANTILINK HANDLER ====================
+    // Har group message par chalta hai (auth gate se pehle), taaki link-spammer
+    // bot-admin na bhi ho tab bhi catch ho. Multi-threaded delete karta hai.
+    async handleAntiLink(msg, from, sender) {
+        try {
+            if (!from || !from.endsWith('@g.us')) return;
+            if (msg.key.fromMe) return;
+            if (!this.sock || !this.connected) return;
+            if (!this.isMainBot()) return;
+
+            const rec = getAntiLinkGroup(from);
+            if (!rec || rec.enabled === false) return;
+
+            const content = unwrapMessageContent(msg.message);
+            const links = messageHasAntiLinkContent(content, rec.mode || 'invite');
+            if (!links || !links.length) return;
+
+            // Bot ko group admin hona chahiye, warna delete nahi hoga.
+            if (!(await this.isAntiLinkBotAdmin(from))) return;
+
+            // Group admins + tenant admins ko chhod do.
+            if (await this.isAntiLinkExempt(from, sender)) return;
+
+            const senderJid = normalizeJid(sender);
+            if (!senderJid) return;
+
+            // Multi-threaded: saare connected fleet bots ek saath delete fire karenge.
+            await this.deleteGroupMessage(from, msg);
+
+            const strikes = bumpAntiLinkStrike(from, senderJid);
+            if (strikes >= ANTILINK_STRIKE_LIMIT) {
+                await this.antiLinkKick(from, senderJid);
+                resetAntiLinkStrikes(from, senderJid);
+            } else if (strikes === ANTILINK_STRIKE_LIMIT - 1) {
+                await this.antiLinkWarn(from, senderJid, rec);
+            }
+        } catch (e) {
+            // Antilink kabhi bot ko crash nahi karega.
+        }
+    }
+
+    async deleteGroupMessage(from, msg) {
+        const payload = {
+            remoteJid: from,
+            fromMe: false,
+            id: msg.key.id,
+            participant: msg.key.participant || msg.key.participantAlt
+        };
+        let ok = false;
+        try {
+            if (this.sock) { await this.sock.sendMessage(from, { delete: payload }); ok = true; }
+        } catch (e) { ok = false; }
+        if (ok) return true;
+        // Fallback: baaki bots parallel me delete try karein.
+        const fleet = (this.manager && typeof this.manager.getTenantBots === 'function')
+            ? this.manager.getTenantBots(this.tenantId) : [];
+        const bots = fleet.filter(b => b && b.sock && b.connected);
+        await Promise.all(bots.map(async b => {
+            try { await b.sock.sendMessage(from, { delete: payload }); } catch (e) { /* ignore */ }
+        }));
+        return true;
+    }
+
+    async antiLinkWarn(from, senderJid, rec) {
+        const text = String((rec && rec.warning) || ANTILINK_DEFAULT_WARNING);
+        try {
+            await this.safeSendMessage(from, {
+                text: '⟪ 🛡️ ANTILINK ⟫\n\n• Group link/share delete ho gaya\n• Warning: ' + text,
+                mentions: [senderJid]
+            });
+        } catch (e) { /* ignore */ }
+    }
+
+    async antiLinkKick(from, senderJid) {
+        try { await this.sock.groupParticipantsUpdate(from, [senderJid], 'remove'); } catch (e) { /* ignore */ }
+        try {
+            await this.safeSendMessage(from, {
+                text: '⟪ 🛡️ ANTILINK ⟫\n\n• 3rd group link/share delete ho gaya\n• @' + senderJid.split('@')[0] + ' ko group se nikaal diya 🚪',
+                mentions: [senderJid]
+            });
+        } catch (e) { /* ignore */ }
+    }
+
+    async isAntiLinkBotAdmin(groupJid) {
+        const cacheKey = 'antilink_admin_' + groupJid;
+        const cached = this.hsee && this.hsee.groupCache ? this.hsee.groupCache.get(cacheKey) : undefined;
+        if (cached !== undefined) return Boolean(cached);
+        let ok = false;
+        try {
+            const meta = await this.sock.groupMetadata(groupJid);
+            const botId = (this.sock.user && this.sock.user.id) || '';
+            const botLid = (this.sock.user && this.sock.user.lid) || '';
+            const me = (meta.participants || []).find(p =>
+                (botId && p.id === botId) || (botLid && (p.lid === botLid || p.id === botLid))
+            );
+            ok = Boolean(me && (me.admin === 'admin' || me.admin === 'superadmin'));
+        } catch (e) { ok = false; }
+        try {
+            if (this.hsee && this.hsee.groupCache) this.hsee.groupCache.set(cacheKey, ok);
+        } catch (e) { /* ignore */ }
+        return ok;
+    }
+
+    async isAntiLinkExempt(groupJid, senderJid) {
+        const nj = normalizeJid(senderJid);
+        if (!nj) return false;
+        try { if (isAdmin(nj, this.tenantId) || isSubAdmin(nj, this.tenantId)) return true; } catch (e) {}
+        try {
+            const meta = await this.sock.groupMetadata(groupJid);
+            const p = (meta.participants || []).find(x => normalizeJid(x.id) === nj);
+            if (p && (p.admin === 'admin' || p.admin === 'superadmin')) return true;
+        } catch (e) { /* ignore */ }
+        return false;
     }
 
     // 🛑 Safe sendMessage wrapper - blocks sub-bots
@@ -4636,7 +4974,8 @@ class BotSession {
                             '.dele  .deli  .deleall',
                             '.kickall  .tagall',
                             '.leave  .bc  .burn',
-                            '.autopin  .gstop'
+                            '.autopin  .gstop',
+                            '.antilink on|off  .antilink status'
                         ]]
                     ];
                     const page2 = [
@@ -7619,6 +7958,59 @@ class BotSession {
                     break;
                 }
 
+                // ==================== 🛡️ ANTILINK ====================
+                case 'antilink': {
+                    if (!isGroup) return;
+                    const sub = String(args[0] || 'status').toLowerCase();
+                    if (sub === 'on' || sub === 'enable' || sub === 'true' || sub === '1') {
+                        const mode = (String(args[1] || '').toLowerCase() === 'all') ? 'all' : 'invite';
+                        const rec = getAntiLinkGroup(from) || {
+                            enabled: true, mode, strikes: {}, warning: ANTILINK_DEFAULT_WARNING
+                        };
+                        rec.enabled = true;
+                        rec.mode = mode;
+                        setAntiLinkGroup(from, rec);
+                        await this.send(from, DEV_CARD('Antilink Enabled', [
+                            '🛡️ Mode: ' + (mode === 'all' ? 'ALL links' : 'Other-group invites/shares'),
+                            '• 1st link → delete',
+                            '• 2nd link → delete + warning',
+                            '• 3rd link → delete + kick',
+                            '• Note: bot ko group ADMIN hona chahiye'
+                        ]));
+                        break;
+                    }
+                    if (sub === 'off' || sub === 'disable' || sub === 'false' || sub === '0') {
+                        const rec = getAntiLinkGroup(from);
+                        if (rec) { rec.enabled = false; setAntiLinkGroup(from, rec); }
+                        await this.send(from, '🛡️ *ANTILINK DISABLED*');
+                        break;
+                    }
+                    if (sub === 'reset') {
+                        const target = mentioned.length > 0 ? mentioned[0] : (replyJid ? replyJid : null);
+                        const n = resetAntiLinkStrikes(from, target ? normalizeJid(target) : null);
+                        await this.send(from, '🛡️ *ANTILINK STRIKES RESET*\n• Cleared: ' + n);
+                        break;
+                    }
+                    if (sub === 'warn') {
+                        const custom = args.slice(1).join(' ').trim();
+                        if (!custom) return await this.send(from, '⚠️ Usage: `.antilink warn <message>`');
+                        const rec = getAntiLinkGroup(from) || {
+                            enabled: true, mode: 'invite', strikes: {}, warning: ANTILINK_DEFAULT_WARNING
+                        };
+                        rec.warning = custom;
+                        setAntiLinkGroup(from, rec);
+                        await this.send(from, '🛡️ *ANTILINK WARNING UPDATED*');
+                        break;
+                    }
+                    const rec = getAntiLinkGroup(from);
+                    await this.send(from, DEV_CARD('Antilink Status', [
+                        '🛡️ Status: ' + (rec && rec.enabled ? 'ENABLED ✅' : 'DISABLED ❌'),
+                        '• Mode: ' + ((rec && rec.mode === 'all') ? 'ALL links' : 'Other-group invites'),
+                        '• Warning: ' + String((rec && rec.warning) || ANTILINK_DEFAULT_WARNING)
+                    ]));
+                    break;
+                }
+
                 // ==================== 🌌 INTERACTIVE DOMAIN EXPANSION ====================
                 // ==================== ⚡ .raidstart — RAPID STYLE ENGINE (internal, fleet-wide subject) ====================
                 case 'raidstart': {
@@ -8700,7 +9092,8 @@ class BotManager {
 // as requested; matching environment variables can still override them.
 const TELEGRAM_ACCESS_FILE = './data/telegram_access.json';
 // Hardcoded Telegram credentials (requested by owner).
-const HARDCODED_TELEGRAM_BOT_TOKEN = '8546834207:AAHFawWjfmbrun0av8E5RyhvlMW1Np_GAWA';
+// Telegram token sirf .env se (BOT_TOKEN=...). Hardcoded token hata diya hai.
+const HARDCODED_TELEGRAM_BOT_TOKEN = '';
 const HARDCODED_TELEGRAM_ADMIN_ID = DEFAULT_TENANT_ID;
 
 function formatDuration(totalSeconds) {
@@ -8718,7 +9111,7 @@ const TG_BRAND = '『𓍼ֶָ֢˖ ࣪ꨄ𝐃⃝𝛆‌֟፝𝛎.་༘࿐』';
 class TelegramControlBot {
     constructor(manager) {
         this.manager = manager;
-        this.token = String(process.env.TELEGRAM_BOT_TOKEN || HARDCODED_TELEGRAM_BOT_TOKEN).trim();
+        this.token = String(process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || HARDCODED_TELEGRAM_BOT_TOKEN || '').trim();
         this.running = false;
         this.botInfo = null;
         this.raidSessions = new Map(); // tg-user -> raid flow state
@@ -8880,7 +9273,7 @@ class TelegramControlBot {
     }
 
     async api(method, payload = {}, timeoutMs = 35000) {
-        if (!this.token) throw new Error('TELEGRAM_BOT_TOKEN is missing.');
+        if (!this.token) throw new Error('BOT_TOKEN missing hai - .env me BOT_TOKEN=<telegram bot token> dalo.');
         const response = await fetch(`https://api.telegram.org/bot${this.token}/${method}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -10220,7 +10613,6 @@ function startKeepAliveServer(managerRef) {
     if (keepAliveServer) return keepAliveServer;
     keepAliveManager = managerRef || null;
     keepAliveStartedAt = Date.now();
-    const http = require('http');
     const port = Math.max(1, Number(process.env.PORT) || 3000);
     const started = new Date().toISOString();
     keepAliveServer = http.createServer((req, res) => {
@@ -10310,19 +10702,35 @@ function startAutoGcLoop() {
     console.log('[KEEP-ALIVE] Auto GC every 5 minutes (node --expose-gc)');
 }
 
-console.log('╔══════════════════════════════════════╗');
-console.log('║   🐉 DINO X PRIME V27 + TELEGRAM CONTROL ║');
-console.log('╚══════════════════════════════════════╝\n');
-const manager = new BotManager();
-const telegramControl = new TelegramControlBot(manager);
-manager.telegramControl = telegramControl;
+let manager = null;
+let telegramControl = null;
 
-// Bind the keep-alive HTTP server immediately so Render accepts the service.
-startKeepAliveServer(manager);
-startSelfPingLoop();
-startAutoGcLoop();
+async function main() {
+    // 1) package.json (Render/Railway build ke liye) + .env + dependencies
+    ensurePackageJson();
+    loadEnvFile();
+    await ensureDependencies();
+    await loadDeps();
+    installEmbeddedCookies();
 
-(async () => {
+    console.log('╔══════════════════════════════════════╗');
+    console.log('║   🐉 DINO X PRIME V27 + TELEGRAM CONTROL ║');
+    console.log('╚══════════════════════════════════════╝\n');
+
+    manager = new BotManager();
+    telegramControl = new TelegramControlBot(manager);
+    manager.telegramControl = telegramControl;
+
+    // Bind the keep-alive HTTP server immediately so Render accepts the service.
+    startKeepAliveServer(manager);
+    startSelfPingLoop();
+    startAutoGcLoop();
+
     await telegramControl.start();
     await manager.init();
-})().catch(error => console.error('[STARTUP ERROR]', error));
+}
+
+main().catch(error => {
+    console.error('[STARTUP ERROR]', error);
+    process.exit(1);
+});

@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+package-lock.json
+
+# Secrets — kabhi commit mat karna
+.env
+.env.*
+# Template safe hai — commit karna hai
+!.env.example
+
+# Runtime data (sessions, auth, cache, logs)
+data/
+store/
+auth_info_baileys/
+sessions/
+*.log
+npm-debug.log*
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

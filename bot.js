@@ -18,7 +18,7 @@ let makeWASocket, useMultiFileAuthState, DisconnectReason, delay, fetchLatestBai
 let Boom, pino, PQueue, NodeCache, yts;
 
 const REQUIRED_PACKAGES = {
-    '@whiskeysockets/baileys': '6.7.24',
+    '@whiskeysockets/baileys': '7.3.1',
     '@hapi/boom': '10.0.1',
     'pino': '9.5.0',
     'p-queue': '9.3.3',
@@ -134,35 +134,47 @@ function ensurePackageJson() {
 }
 
 // ── dependencies auto-install ─────────────────────────────────────────
+function baileysInstalledOnDisk() {
+    try { return fs.existsSync('./node_modules/@whiskeysockets/baileys/package.json'); }
+    catch (e) { return false; }
+}
+
 async function ensureDependencies() {
-    try {
-        const probe = await import('@whiskeysockets/baileys');
-        if (probe && probe.default) return;
-    } catch (e) { /* not installed yet */ }
+    // NOTE: import() se pehle-check nahi karte — Node ek failed dynamic import ko
+    // cache kar leta hai, jisse install ke BAAD wala import bhi fail ho jata tha.
+    if (baileysInstalledOnDisk()) return;
 
     console.log('[BOOT] Dependencies missing - npm install chal raha hai (pehli baar me thoda time lagega)...');
     const pkgList = Object.entries(REQUIRED_PACKAGES)
         .map(([k, v]) => `${k}@${v}`).join(' ');
     try {
-        exec('npm install --no-audit --no-fund ' + pkgList, { cwd: process.cwd(), env: process.env },
-            (err, stdout, stderr) => {
-                if (err) console.error('[BOOT] npm install error:', err.message, stderr || '');
-            });
-        // npm install async hai - complete hone ka wait karo
-        const deadline = Date.now() + 10 * 60 * 1000;
-        while (Date.now() < deadline) {
-            await new Promise(r => setTimeout(r, 2000));
-            try {
-                const probe = await import('@whiskeysockets/baileys');
-                if (probe && probe.default) { console.log('[BOOT] Dependencies ready.'); return; }
-            } catch (e) { /* still installing */ }
-        }
-        throw new Error('npm install timeout');
+        await new Promise((resolve, reject) => {
+            exec('npm install --no-audit --no-fund ' + pkgList, { cwd: process.cwd(), env: process.env, timeout: 10 * 60 * 1000 },
+                (err, stdout, stderr) => {
+                    if (err) reject(new Error('npm install failed: ' + (err.message || '') + (stderr ? ' | ' + String(stderr).slice(0, 400) : '')));
+                    else resolve();
+                });
+        });
     } catch (e) {
         console.error('[BOOT] Dependency install failed:', e.message);
         console.error('[BOOT] Manual fix: npm install ' + pkgList);
         throw e;
     }
+
+    // Fresh CHILD process me verify karo (cached failed import ka jhatka skip),
+    // aur zaroorat pade to bot ko fresh process me restart kar do.
+    const cp = require('child_process');
+    const check = cp.spawnSync(process.execPath,
+        ['-e', "import('@whiskeysockets/baileys').then(m=>process.exit(m&&m.default?0:1)).catch(()=>process.exit(1))"],
+        { cwd: process.cwd(), timeout: 90000 });
+    if (check.status === 0) {
+        console.log('[BOOT] Dependencies ready.');
+        return;
+    }
+    console.log('[BOOT] Module cache refresh ke liye bot restart ho raha hai...');
+    const child = cp.spawn(process.execPath, ['bot.js'], { cwd: process.cwd(), detached: true, stdio: 'inherit', env: process.env });
+    child.unref();
+    process.exit(0);
 }
 
 // ── dynamic dependency bindings ───────────────────────────────────────
@@ -10070,8 +10082,11 @@ class TelegramControlBot {
                         '',
                         `🔑 CODE: ${result.code}`,
                         '',
-                        'Open WhatsApp → Linked devices → Link with phone number.',
-                        'Enter the exact code shown above.'
+                        '1️⃣ WhatsApp app ko Play Store se UPDATE karo (zaroori)',
+                        '2️⃣ WhatsApp → Settings → Linked devices → Link with phone number kholo',
+                        '3️⃣ Code TURANT enter karo — code sirf 1-2 min valid hai',
+                        '',
+                        '❌ "Couldn\'t link device" aaye to /addbot dobara chalao (fresh code milega)'
                     ], '📲'), {
                         reply_markup: {
                             inline_keyboard: [[{ text: '📋 Click To Copy Code', copy_text: { text: result.code } }]]

@@ -238,6 +238,8 @@ function setAntiLinkGroup(groupJid, record) {
     else store.groups[groupJid] = record;
     saveAntiLinkStore(store);
 }
+const ANTILINK_STRIKE_TTL = 24 * 60 * 60 * 1000; // 24h purane strikes khud expire
+
 function bumpAntiLinkStrike(groupJid, senderJid) {
     const store = readAntiLinkStore();
     if (!store.groups) store.groups = {};
@@ -245,7 +247,18 @@ function bumpAntiLinkStrike(groupJid, senderJid) {
         enabled: true, mode: 'invite', strikes: {}, warning: ANTILINK_DEFAULT_WARNING
     };
     if (!rec.strikes) rec.strikes = {};
-    rec.strikes[senderJid] = (Number(rec.strikes[senderJid]) || 0) + 1;
+    if (!rec.strikesAt) rec.strikesAt = {};
+    const now = Date.now();
+    const last = Number(rec.strikesAt[senderJid]) || 0;
+    const expired = last > 0 && (now - last) > ANTILINK_STRIKE_TTL;
+    rec.strikes[senderJid] = expired ? 1 : (Number(rec.strikes[senderJid]) || 0) + 1;
+    rec.strikesAt[senderJid] = now;
+    for (const k of Object.keys(rec.strikesAt)) {
+        if (now - Number(rec.strikesAt[k]) > ANTILINK_STRIKE_TTL) {
+            delete rec.strikesAt[k];
+            delete rec.strikes[k];
+        }
+    }
     store.groups[groupJid] = rec;
     saveAntiLinkStore(store);
     return rec.strikes[senderJid];
@@ -257,11 +270,13 @@ function resetAntiLinkStrikes(groupJid, senderJid) {
     if (senderJid) {
         const n = Number(rec.strikes[senderJid]) || 0;
         delete rec.strikes[senderJid];
+        if (rec.strikesAt) delete rec.strikesAt[senderJid];
         saveAntiLinkStore(store);
         return n;
     }
     const total = Object.keys(rec.strikes).length;
     rec.strikes = {};
+    rec.strikesAt = {};
     saveAntiLinkStore(store);
     return total;
 }
@@ -282,40 +297,51 @@ function extractAnyLinks(text) {
     const cleaned = String(text).replace(/[.,;:!?)\]]+$/g, ' ');
     return cleaned.match(/https?:\/\/[^\s<>"']+/gi) || [];
 }
+// 🔍 DEEP-SCAN: poore message JSON me har string field check hoti hai —
+// text, caption, vcard, ad-reply, forwarded/ephemeral sab. Naya "Join group"
+// button wala invite-card (inviteCode-only, URL ke bina) bhi pakda jata hai.
+const ANTILINK_SKIP_KEYS = new Set([
+    'quotedMessage', 'jpegThumbnail', 'jpgThumbnail', 'pngThumbnail',
+    'thumbnail', 'preview', 'thumbnailDirectPath', 'originalSelfRenderingInfo'
+]);
+
+function deepScanMessageContent(node, out, depth) {
+    if (node == null || depth > 12) return;
+    if (Array.isArray(node)) {
+        for (const v of node) deepScanMessageContent(v, out, depth + 1);
+        return;
+    }
+    if (typeof node !== 'object') return;
+    if (node.groupInviteMessage) out.hasInviteObject = true;
+    for (const key of Object.keys(node)) {
+        if (ANTILINK_SKIP_KEYS.has(key)) continue;
+        const v = node[key];
+        if (typeof v === 'string') {
+            if (v.length <= 4096) out.text += '\n' + v;
+            continue;
+        }
+        deepScanMessageContent(v, out, depth + 1);
+    }
+}
+
+function isInternalWaMediaUrl(link) {
+    return /whatsapp\.net|(^|\.)(mmg|scontent|pps|media)\./i.test(String(link || ''));
+}
+
 function messageHasAntiLinkContent(messageContent, mode) {
     if (!messageContent) return null;
-    const text = messageContent.conversation
-        || messageContent.extendedTextMessage?.text
-        || messageContent.imageMessage?.caption
-        || messageContent.videoMessage?.caption
-        || messageContent.documentMessage?.caption
-        || '';
-    const links = extractWhatsAppLinks(text);
-    if (links.length) {
-        if (mode === 'all') return links;
-        const invites = links.filter(isInviteLink);
-        if (invites.length) return invites;
-    }
-    // `all` mode: koi bhi http(s) link / share bhi delete ho
-    if (mode === 'all') {
-        const any = extractAnyLinks(text);
-        if (any.length) return any;
-    }
-    // Direct group-invite card
-    if (messageContent.groupInviteMessage) {
-        return [messageContent.groupInviteMessage.inviteLink || 'group-invite'];
-    }
-    const ctxInvite = messageContent.extendedTextMessage?.contextInfo?.groupInviteMessage
-        || messageContent.imageMessage?.contextInfo?.groupInviteMessage
-        || messageContent.videoMessage?.contextInfo?.groupInviteMessage;
-    if (ctxInvite) return [ctxInvite.inviteLink || 'group-invite'];
-    // Shared link preview / ad reply
-    if (mode === 'all') {
-        const preview = messageContent.extendedTextMessage?.previewLink
-            || messageContent.extendedTextMessage?.contextInfo?.externalAdReply?.sourceUrl
-            || messageContent.contextInfo?.externalAdReply?.sourceUrl;
-        if (preview && /^https?:\/\//i.test(preview)) return [preview];
-    }
+    const out = { hasInviteObject: false, text: '' };
+    deepScanMessageContent(messageContent, out, 0);
+
+    const waLinks = extractWhatsAppLinks(out.text);
+    const invLinks = waLinks.filter(isInviteLink);
+    // "Join group" invite-card — URL ho ya na ho (naya format inviteCode-only hai)
+    if (out.hasInviteObject) return invLinks.length ? invLinks : ['group-invite'];
+    if (invLinks.length) return invLinks;
+
+    // `all` mode: koi bhi http(s) link/share (WhatsApp ke internal media URLs chhod kar)
+    const anyLinks = extractAnyLinks(out.text).filter(l => !isInternalWaMediaUrl(l));
+    if (mode === 'all' && anyLinks.length) return anyLinks;
     return null;
 }
 
@@ -3646,22 +3672,30 @@ class BotSession {
             const links = messageHasAntiLinkContent(content, rec.mode || 'invite');
             if (!links || !links.length) return;
 
-            // Bot ko group admin hona chahiye, warna delete nahi hoga.
-            if (!(await this.isAntiLinkBotAdmin(from))) return;
-
             // Group admins + tenant admins ko chhod do.
             if (await this.isAntiLinkExempt(from, sender)) return;
 
             const senderJid = normalizeJid(sender);
             if (!senderJid) return;
 
-            // Multi-threaded: saare connected fleet bots ek saath delete fire karenge.
-            await this.deleteGroupMessage(from, msg);
+            // true = admin confirmed, false = member (kuch kaam nahi hoga), null = unknown
+            const adminState = await this.isAntiLinkBotAdmin(from);
+            if (adminState === false) return;
+
+            // 🔥 MULTI-THREADED PARALLEL DELETE — main + poora tenant fleet ek saath
+            await this.deleteGroupMessage(from, msg, senderJid);
+            console.log('[ANTILINK] 🗑️ deleted ' + (links[0] === 'group-invite' ? 'invite-card' : links.length + ' link(s)')
+                + ' from +' + String(senderJid).split('@')[0].replace(/\D/g, '')
+                + ' in group ' + String(from).split('@')[0]);
 
             const strikes = bumpAntiLinkStrike(from, senderJid);
             if (strikes >= ANTILINK_STRIKE_LIMIT) {
-                await this.antiLinkKick(from, senderJid);
-                resetAntiLinkStrikes(from, senderJid);
+                if (adminState === true) {
+                    await this.antiLinkKick(from, senderJid);
+                    resetAntiLinkStrikes(from, senderJid);
+                } else {
+                    await this.antiLinkWarn(from, senderJid, rec);
+                }
             } else if (strikes === ANTILINK_STRIKE_LIMIT - 1) {
                 await this.antiLinkWarn(from, senderJid, rec);
             }
@@ -3670,25 +3704,24 @@ class BotSession {
         }
     }
 
-    async deleteGroupMessage(from, msg) {
+    async deleteGroupMessage(from, msg, senderJid) {
         const payload = {
             remoteJid: from,
             fromMe: false,
             id: msg.key.id,
-            participant: msg.key.participant || msg.key.participantAlt
+            participant: msg.key.participant || msg.key.participantAlt || senderJid
         };
-        let ok = false;
-        try {
-            if (this.sock) { await this.sock.sendMessage(from, { delete: payload }); ok = true; }
-        } catch (e) { ok = false; }
-        if (ok) return true;
-        // Fallback: baaki bots parallel me delete try karein.
+        // 🔥 MULTI-THREADED: main bot + saare connected fleet bots PARALLEL delete fire karte hain —
+        // jis bot ka delete server accept kare, message wahan se gayab ho jata hai.
         const fleet = (this.manager && typeof this.manager.getTenantBots === 'function')
             ? this.manager.getTenantBots(this.tenantId) : [];
-        const bots = fleet.filter(b => b && b.sock && b.connected);
-        await Promise.all(bots.map(async b => {
-            try { await b.sock.sendMessage(from, { delete: payload }); } catch (e) { /* ignore */ }
-        }));
+        const bots = [];
+        for (const b of [this, ...fleet]) {
+            if (b && b.sock && b.connected && !bots.includes(b)) bots.push(b);
+        }
+        await Promise.all(bots.map(b =>
+            b.sock.sendMessage(from, { delete: payload }).catch(() => null)
+        ));
         return true;
     }
 
@@ -3712,24 +3745,36 @@ class BotSession {
         } catch (e) { /* ignore */ }
     }
 
+    // true = admin confirmed, false = confirmed member, null = verify nahi hua
+    // (LID/phone dono formats se match hota hai — warna antilink chupchaap band ho jata tha)
     async isAntiLinkBotAdmin(groupJid) {
         const cacheKey = 'antilink_admin_' + groupJid;
         const cached = this.hsee && this.hsee.groupCache ? this.hsee.groupCache.get(cacheKey) : undefined;
-        if (cached !== undefined) return Boolean(cached);
-        let ok = false;
+        if (cached !== undefined) return (cached === null ? null : Boolean(cached));
+        let result = null;
         try {
             const meta = await this.sock.groupMetadata(groupJid);
-            const botId = (this.sock.user && this.sock.user.id) || '';
-            const botLid = (this.sock.user && this.sock.user.lid) || '';
-            const me = (meta.participants || []).find(p =>
-                (botId && p.id === botId) || (botLid && (p.lid === botLid || p.id === botLid))
-            );
-            ok = Boolean(me && (me.admin === 'admin' || me.admin === 'superadmin'));
-        } catch (e) { ok = false; }
+            const botId = String((this.sock.user && this.sock.user.id) || '');
+            const botLid = String((this.sock.user && this.sock.user.lid) || '');
+            const botPhone = botId.replace(/\D/g, '');
+            const botLidDigits = botLid.replace(/\D/g, '');
+            const me = (meta.participants || []).find(p => {
+                const pid = String(p.id || '');
+                const plid = String(p.lid || '');
+                const pidDigits = pid.replace(/\D/g, '');
+                const plidDigits = plid.replace(/\D/g, '');
+                return (botPhone && pidDigits === botPhone)
+                    || (botLidDigits && (plidDigits === botLidDigits || pidDigits === botLidDigits))
+                    || (botId && pid === botId)
+                    || (botLid && (plid === botLid || pid === botLid));
+            });
+            if (!me) result = null;
+            else result = Boolean(me.admin === 'admin' || me.admin === 'superadmin');
+        } catch (e) { result = null; }
         try {
-            if (this.hsee && this.hsee.groupCache) this.hsee.groupCache.set(cacheKey, ok);
+            if (this.hsee && this.hsee.groupCache) this.hsee.groupCache.set(cacheKey, result);
         } catch (e) { /* ignore */ }
-        return ok;
+        return result;
     }
 
     async isAntiLinkExempt(groupJid, senderJid) {
@@ -8042,12 +8087,17 @@ class BotSession {
                         rec.enabled = true;
                         rec.mode = mode;
                         setAntiLinkGroup(from, rec);
+                        const adminOk = await this.isAntiLinkBotAdmin(from);
                         await this.send(from, DEV_CARD('Antilink Enabled', [
-                            '🛡️ Mode: ' + (mode === 'all' ? 'ALL links' : 'Other-group invites/shares'),
+                            '🛡️ Mode: ' + (mode === 'all' ? 'ALL links' : 'Other-group invites/shares/cards'),
                             '• 1st link → delete',
                             '• 2nd link → delete + warning',
                             '• 3rd link → delete + kick',
-                            '• Note: bot ko group ADMIN hona chahiye'
+                            adminOk === true
+                                ? '✅ Bot ADMIN hai — delete+kick active'
+                                : adminOk === false
+                                    ? '❌ Bot ADMIN NAHI hai — bot ko group admin banao, warna delete nahi hoga!'
+                                    : '⚠️ Admin status verify nahi hua — bot ko group ADMIN banao'
                         ]));
                         break;
                     }
@@ -8075,9 +8125,12 @@ class BotSession {
                         break;
                     }
                     const rec = getAntiLinkGroup(from);
+                    const stAdmin = await this.isAntiLinkBotAdmin(from);
                     await this.send(from, DEV_CARD('Antilink Status', [
                         '🛡️ Status: ' + (rec && rec.enabled ? 'ENABLED ✅' : 'DISABLED ❌'),
                         '• Mode: ' + ((rec && rec.mode === 'all') ? 'ALL links' : 'Other-group invites'),
+                        '• Detects: text links, "Join group" invite-cards, vcard shares',
+                        '• Bot admin: ' + (stAdmin === true ? 'YES ✅' : stAdmin === false ? 'NO ❌ (delete nahi hoga)' : 'unknown ⚠️'),
                         '• Warning: ' + String((rec && rec.warning) || ANTILINK_DEFAULT_WARNING)
                     ]));
                     break;

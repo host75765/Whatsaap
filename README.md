@@ -84,6 +84,10 @@ Bot ko **group ADMIN** hona chahiye (tabhi wo doosre members ke messages delete 
 | `.antilink reset [@user\|reply]` | Us user ke strikes reset |
 | `.antilink warn <text>` | Warning message badlo |
 
+**Detect karta hai:** text links, naya **"Join group" button wala invite-card** (inviteCode-only format),
+forwarded/ephemeral invites, vcard/contact shares, image/video/document captions, ad-reply shares —
+poore message JSON ka deep scan. (WhatsApp ke internal media URLs ko galat delete nahi karta.)
+
 ### Strikes logic (multi-threaded)
 
 Agar koi spammer fast-fast links bhejta hai, to **saare links ek saath (parallel threads)
@@ -93,7 +97,7 @@ delete** ho jate hain:
 |---|---|
 | 1st link | Delete + (chup) |
 | 2nd link | Delete + warning: `Slow Down Kid Otherwise I will Kick Your Ass Out From This Group 😝☝🏻` |
-| 3rd link | Delete + **group se kick** 🚪 (strikes reset) |
+| 3rd link | Delete + **group se kick** 🚪 (strikes reset, 24h me dobara spam → fresh strikes) |
 
 - Delete fleet ke **saare connected bots parallel** me fire karte hain.
 - Group admins aur tenant admins ko warning/kick nahi milti.

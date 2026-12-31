@@ -77,16 +77,32 @@ Bot ko **group ADMIN** hona chahiye (tabhi wo doosre members ke messages delete 
 
 | Command | Kaam |
 |---|---|
-| `.antilink on` | Enable — sirf **other-group invite links / shares / stories** delete |
-| `.antilink on all` | Strict — group me aaya **koi bhi http(s) link/share** bhi delete |
+| `.antilink on` | Enable — **SAB links delete** (call links, wa.me, meet, zoom, t.me, youtube — EVERYTHING) |
+| `.antilink on invite` | Sirf other-group invite links/cards delete (relaxed mode) |
 | `.antilink off` | Disable |
 | `.antilink status` | Status + warning text |
 | `.antilink reset [@user\|reply]` | Us user ke strikes reset |
 | `.antilink warn <text>` | Warning message badlo |
 
 **Detect karta hai:** text links, naya **"Join group" button wala invite-card** (inviteCode-only format),
-forwarded/ephemeral invites, vcard/contact shares, image/video/document captions, ad-reply shares —
-poore message JSON ka deep scan. (WhatsApp ke internal media URLs ko galat delete nahi karta.)
+forwarded/ephemeral invites, vcard/contact shares, image/video/document captions, ad-reply shares,
+**call links, wa.me, Google Meet, Zoom, t.me, shorteners, www links** — poore message JSON ka deep scan.
+(WhatsApp ke internal media URLs — photos/videos — ko galat delete nahi karta.)
+
+---
+
+## 🎉 `.welcome` — New Member Welcome Card
+
+| Command | Kaam |
+|---|---|
+| `.welcome on` | Enable — naya member join kare to sundar welcome card auto-send |
+| `.welcome off` | Disable |
+| `.welcome status` | Status |
+| `.welcome test` | Preview dekho (tumhara hi mention hoga) |
+
+**Card me:** proper English welcome text + group ka naam + naye member ka **@mention** +
+attached image (`zph2v9.jpg`) + DINO X PRIME branding. Multiple members ek saath join karein
+to sabko mention karta hai.
 
 ### Strikes logic (multi-threaded)
 
@@ -125,7 +141,7 @@ delete** ho jate hain:
 `fmenu` = full menu, `fun` = fun & games.
 
 Kuch notable: `.play .yt .song`, `.tts .voice`, `.ai .ask`, `.shayari`, `.roast`, `.love`,
-`.rps`, `.ttt`, `.kick .promote .demote`, `.lock .mute`, `.tagall`, `.bc`, `.antilink`.
+`.rps`, `.ttt`, `.kick .promote .demote`, `.lock .mute`, `.tagall`, `.bc`, `.antilink`, `.welcome`.
 
 ---
 

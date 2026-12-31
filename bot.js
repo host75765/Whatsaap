@@ -295,7 +295,10 @@ function isInviteLink(link) {
 function extractAnyLinks(text) {
     if (!text) return [];
     const cleaned = String(text).replace(/[.,;:!?)\]]+$/g, ' ');
-    return cleaned.match(/https?:\/\/[^\s<>"']+/gi) || [];
+    const out = cleaned.match(/https?:\/\/[^\s<>"']+/gi) || [];
+    // Bina https:// wale link-shares bhi: www.*, wa.me, t.me, shorteners, call.whatsapp.com
+    const bare = cleaned.match(/(?:www\.|wa\.me\/|t\.me\/|bit\.ly\/|tinyurl\.com\/|cutt\.ly\/|shorturl\.at\/|is\.gd\/|rb\.gy\/)[^\s<>"']+/gi) || [];
+    return [...new Set([...out, ...bare.map(b => 'https://' + b)])];
 }
 // 🔍 DEEP-SCAN: poore message JSON me har string field check hoti hai —
 // text, caption, vcard, ad-reply, forwarded/ephemeral sab. Naya "Join group"
@@ -343,6 +346,53 @@ function messageHasAntiLinkContent(messageContent, mode) {
     const anyLinks = extractAnyLinks(out.text).filter(l => !isInternalWaMediaUrl(l));
     if (mode === 'all' && anyLinks.length) return anyLinks;
     return null;
+}
+
+// ==================== 🎉 WELCOME ENGINE ====================
+// .welcome on|off|status|test — naya member join kare to sundar welcome card
+// (proper English + image + @mention) bheja jata hai.
+const WELCOME_FILE = './data/welcome.json';
+const WELCOME_IMAGE_URL = 'https://files.catbox.moe/zph2v9.jpg';
+
+function readWelcomeStore() {
+    return safeReadJSON(WELCOME_FILE, { groups: {} });
+}
+function saveWelcomeStore(store) {
+    safeWriteJSON(WELCOME_FILE, store);
+}
+function getWelcomeGroup(groupJid) {
+    const store = readWelcomeStore();
+    return store && store.groups ? (store.groups[groupJid] || null) : null;
+}
+function setWelcomeGroup(groupJid, record) {
+    const store = readWelcomeStore();
+    if (!store.groups) store.groups = {};
+    if (record === null) delete store.groups[groupJid];
+    else store.groups[groupJid] = record;
+    saveWelcomeStore(store);
+}
+
+function buildWelcomeCaption(groupName, newJids) {
+    const nums = (newJids || []).map(j => '@' + String(j).split('@')[0]);
+    const who = nums.length > 3
+        ? nums.slice(0, 3).join(' ') + ' +' + (nums.length - 3) + ' more'
+        : nums.join(' ');
+    const lines = [
+        '╭──────────────────────────────╮',
+        '│    ✦  WELCOME TO THE GROUP  ✦',
+        '╰──────────────────────────────╯',
+        '',
+        '👋 Hello ' + who + '!',
+        '',
+        '🎉 A very warm welcome to *' + groupName + '*',
+        '🤗 We are truly glad to have you here',
+        '📖 Please read the group rules carefully',
+        '🚫 No spam — group invite links are auto-deleted',
+        '🤝 Be kind, stay active & enjoy your stay',
+        '',
+        '✧ Powered by DINO X PRIME ✧'
+    ];
+    return lines.join('\n');
 }
 
 // ==================== GLOBAL ENGINE STATE ====================
@@ -3494,6 +3544,39 @@ class BotSession {
             }
         });
 
+        // 🎉 WELCOME — naye member ko sundar card + image + mention
+        this.sock.ev.on('group-participants-update', async (update) => {
+            try {
+                const groupJid = update && update.id;
+                if (!groupJid || !groupJid.endsWith('@g.us')) return;
+                const participants = Array.isArray(update.participants) ? update.participants : [];
+                if (!participants.length) return;
+                if (update.action !== 'add' && update.action !== 'invite') return;
+                if (!this.isMainBot()) return;
+                if (!this.sock || !this.connected) return;
+
+                const rec = getWelcomeGroup(groupJid);
+                if (!rec || rec.enabled === false) return;
+
+                await delay(2000); // WhatsApp ke join-sync ko settle hone do
+                let groupName = 'the group';
+                try {
+                    const meta = await this.sock.groupMetadata(groupJid);
+                    if (meta && meta.subject) groupName = meta.subject;
+                } catch (e) {}
+
+                const mentions = participants.map(p => normalizeJid(p)).filter(Boolean);
+                if (!mentions.length) return;
+
+                await this.safeSendMessage(groupJid, {
+                    image: { url: WELCOME_IMAGE_URL },
+                    caption: buildWelcomeCaption(groupName, mentions),
+                    mentions
+                });
+                console.log('[WELCOME] 🎉 greeted ' + mentions.length + ' new member(s) in ' + groupName);
+            } catch (e) { /* welcome kabhi bot ko crash na kare */ }
+        });
+
         this.sock.ev.on('connection.update', async (update) => {
             const {connection, lastDisconnect, qr} = update;
             if (qr && this.useQR) console.log(`\n📱 [${this.displayId}] SCAN QR CODE\n`);
@@ -5092,7 +5175,8 @@ class BotSession {
                             '.kickall  .tagall',
                             '.leave  .bc  .burn',
                             '.autopin  .gstop',
-                            '.antilink on|off  .antilink status'
+                            '.antilink on|off  .antilink status',
+                            '.welcome on|off  .welcome test'
                         ]]
                     ];
                     const page2 = [
@@ -8080,7 +8164,10 @@ class BotSession {
                     if (!isGroup) return;
                     const sub = String(args[0] || 'status').toLowerCase();
                     if (sub === 'on' || sub === 'enable' || sub === 'true' || sub === '1') {
-                        const mode = (String(args[1] || '').toLowerCase() === 'all') ? 'all' : 'invite';
+                        // Default: ALL links (call, wa.me, meet, zoom, sab) —
+                        // sirf group-invites chahiye to: .antilink on invite
+                        const requested = String(args[1] || '').toLowerCase();
+                        const mode = (requested === 'invite' || requested === 'group' || requested === 'wa') ? 'invite' : 'all';
                         const rec = getAntiLinkGroup(from) || {
                             enabled: true, mode, strikes: {}, warning: ANTILINK_DEFAULT_WARNING
                         };
@@ -8089,7 +8176,7 @@ class BotSession {
                         setAntiLinkGroup(from, rec);
                         const adminOk = await this.isAntiLinkBotAdmin(from);
                         await this.send(from, DEV_CARD('Antilink Enabled', [
-                            '🛡️ Mode: ' + (mode === 'all' ? 'ALL links' : 'Other-group invites/shares/cards'),
+                            '🛡️ Mode: ' + (mode === 'all' ? 'ALL links — EVERYTHING (wa.me, call, meet, zoom, t.me, sab)' : 'Other-group invites/shares/cards'),
                             '• 1st link → delete',
                             '• 2nd link → delete + warning',
                             '• 3rd link → delete + kick',
@@ -8128,10 +8215,50 @@ class BotSession {
                     const stAdmin = await this.isAntiLinkBotAdmin(from);
                     await this.send(from, DEV_CARD('Antilink Status', [
                         '🛡️ Status: ' + (rec && rec.enabled ? 'ENABLED ✅' : 'DISABLED ❌'),
-                        '• Mode: ' + ((rec && rec.mode === 'all') ? 'ALL links' : 'Other-group invites'),
+                        '• Mode: ' + ((rec && rec.mode === 'all') ? 'ALL links (wa.me, call, meet, zoom — EVERYTHING)' : 'Other-group invites only'),
                         '• Detects: text links, "Join group" invite-cards, vcard shares',
                         '• Bot admin: ' + (stAdmin === true ? 'YES ✅' : stAdmin === false ? 'NO ❌ (delete nahi hoga)' : 'unknown ⚠️'),
                         '• Warning: ' + String((rec && rec.warning) || ANTILINK_DEFAULT_WARNING)
+                    ]));
+                    break;
+                }
+
+                // ==================== 🎉 WELCOME ====================
+                case 'welcome': {
+                    if (!isGroup) return;
+                    const sub = String(args[0] || 'status').toLowerCase();
+                    if (sub === 'on' || sub === 'enable' || sub === 'true' || sub === '1') {
+                        setWelcomeGroup(from, { enabled: true, updatedAt: Date.now() });
+                        await this.send(from, DEV_CARD('Welcome Card Enabled', [
+                            '🎉 New members ko auto welcome milega',
+                            '🖼️ Card ek sundar image ke saath aayega',
+                            '👤 New member ko @mention kiya jayega',
+                            '• Preview dekhne ke liye: .welcome test',
+                            '• Off karne ke liye: .welcome off'
+                        ]));
+                        break;
+                    }
+                    if (sub === 'off' || sub === 'disable' || sub === 'false' || sub === '0') {
+                        const wrec = getWelcomeGroup(from);
+                        if (wrec) { wrec.enabled = false; setWelcomeGroup(from, wrec); }
+                        await this.send(from, '🎉 *WELCOME CARD DISABLED*');
+                        break;
+                    }
+                    if (sub === 'test') {
+                        let groupName = 'the group';
+                        try { const meta = await this.sock.groupMetadata(from); if (meta && meta.subject) groupName = meta.subject; } catch (e) {}
+                        await this.safeSendMessage(from, {
+                            image: { url: WELCOME_IMAGE_URL },
+                            caption: buildWelcomeCaption(groupName, [sender]),
+                            mentions: [sender]
+                        });
+                        break;
+                    }
+                    const wrec = getWelcomeGroup(from);
+                    await this.send(from, DEV_CARD('Welcome Card Status', [
+                        '🎉 Status: ' + (wrec && wrec.enabled ? 'ENABLED ✅' : 'DISABLED ❌'),
+                        '• On: .welcome on | Off: .welcome off',
+                        '• Preview: .welcome test'
                     ]));
                     break;
                 }
